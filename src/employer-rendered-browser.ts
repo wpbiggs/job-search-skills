@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from "@cloudflare/playwright";
 import { greenhouseStaticAsset, renderedFormSchema, reviewRenderedForm, type RenderedObservation, type RenderedForm } from "./employer-rendered.ts";
 import type { GreenhouseInspection } from "./employer-greenhouse.ts";
+import { proxyEmployerPublicResource, type PublicProxyResource } from "./employer-public-proxy.ts";
 
 // Literal JavaScript avoids transpiler-injected helpers in serialized callbacks.
 // The isolated world has clean built-ins even when the page replaces its own prototypes.
@@ -70,10 +71,13 @@ export async function describeRenderedForm(page: Page, destination: string): Pro
 }
 
 /** Fresh context only. No inputs, uploads, final clicks, page-value reads or non-GET requests. */
-export async function inspectGreenhouseRendered(context: BrowserContext, metadata: GreenhouseInspection) {
-  const observed: RenderedObservation = { assets: [], blocked_writes: 0, blocked_active_resources: 0, blocked_decorative_resources: 0, blocked_websockets: 0, popup_attempts: 0, load_failures: 0, stable: true, request_limit_reached: false };
+export async function inspectGreenhouseRendered(context: BrowserContext, metadata: GreenhouseInspection, fetchPublic: typeof fetch = fetch, nativeHttpDenialVerified = false) {
+  const observed: RenderedObservation = { assets: [], blocked_writes: 0, blocked_active_resources: 0, blocked_decorative_resources: 0, blocked_websockets: 0, popup_attempts: 0, load_failures: 0, stable: true, request_limit_reached: false, native_http_denial_verified: nativeHttpDenialVerified };
   const page = await context.newPage();
-  let mainLoaded = false, requests = 0;
+  let mainLoaded = false, requests = 0, publicBytes = 0;
+  // Serialize bounded public reads so a page cannot multiply the per-resource bound
+  // into unbounded in-flight buffers. The service's browser deadline still applies.
+  let proxyTail: Promise<void> = Promise.resolve();
   const closing: Promise<void>[] = [];
   context.on("page", popup => { if (popup !== page) { observed.popup_attempts++; closing.push(popup.close().catch(() => {})); } });
   await context.routeWebSocket("**/*", async socket => { observed.blocked_websockets++; await socket.close(); });
@@ -84,8 +88,25 @@ export async function inspectGreenhouseRendered(context: BrowserContext, metadat
     if (request.method() !== "GET") { observed.blocked_writes++; await route.abort(); return; }
     let mainFrame = false; try { mainFrame = request.frame() === page.mainFrame(); } catch { /* Worker requests have no permitted frame. */ }
     if (request.redirectedFrom() || !mainFrame) { observed.blocked_active_resources++; await route.abort(); return; }
-    if (!mainLoaded && request.isNavigationRequest() && request.url() === metadata.destination) { mainLoaded = true; await route.fallback(); return; }
-    if (!request.isNavigationRequest() && greenhouseStaticAsset(request.url(), request.resourceType())) { observed.assets.push(request.url()); await route.fallback(); return; }
+    let resource: PublicProxyResource | undefined;
+    if (!mainLoaded && request.isNavigationRequest() && request.url() === metadata.destination) { mainLoaded = true; resource = "document"; }
+    else if (!request.isNavigationRequest() && greenhouseStaticAsset(request.url(), request.resourceType())) resource = request.resourceType() === "script" ? "script" : "stylesheet";
+    if (resource) {
+      const previous = proxyTail;
+      let release!: () => void;
+      proxyTail = new Promise<void>(resolve => { release = resolve; });
+      await previous;
+      try {
+        if (page.isClosed()) { await route.abort().catch(() => {}); return; }
+        const fetched = await proxyEmployerPublicResource(metadata.destination, request.url(), resource, fetchPublic);
+        publicBytes += fetched.bytes;
+        if (publicBytes > 8 * 1024 * 1024) { observed.request_limit_reached = true; await route.abort(); return; }
+        if (resource !== "document") observed.assets.push(request.url());
+        await route.fulfill({ status: fetched.status, headers: fetched.headers, body: fetched.body });
+      } catch { observed.load_failures++; await route.abort().catch(() => {}); }
+      finally { release(); }
+      return;
+    }
     if (["image", "font", "media"].includes(request.resourceType())) observed.blocked_decorative_resources++;
     else observed.blocked_active_resources++;
     await route.abort();
@@ -101,5 +122,5 @@ export async function inspectGreenhouseRendered(context: BrowserContext, metadat
     if (JSON.stringify(first) !== JSON.stringify(form)) observed.stable = false;
     if (page.url() !== metadata.destination) throw Error("Rendered destination changed");
     return await reviewRenderedForm(metadata, form, observed);
-  } finally { await Promise.allSettled(closing); }
+  } finally { await page.close().catch(() => {}); await proxyTail; await Promise.allSettled(closing); }
 }

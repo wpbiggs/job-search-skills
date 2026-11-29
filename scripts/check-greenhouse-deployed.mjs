@@ -6,9 +6,10 @@ import { acceptsOrdinaryAnswer } from "../src/application-package.ts";
 
 const origin = process.env.WORKSPACE_ORIGIN;
 const destination = process.env.GREENHOUSE_JOB_URL;
-const checkPackage = process.env.CHECK_PACKAGE_FIXTURE === "1";
-const checkRendered = process.env.CHECK_RENDERED_FIXTURE === "1";
-if (checkPackage && checkRendered) throw Error("Run package and rendered fixture checks separately to preserve the bounded daily budget.");
+const checkRenderedPackage = process.env.CHECK_RENDERED_PACKAGE_FIXTURE === "1";
+const checkPackage = process.env.CHECK_PACKAGE_FIXTURE === "1" || checkRenderedPackage;
+const checkRendered = process.env.CHECK_RENDERED_FIXTURE === "1" || checkRenderedPackage;
+if (checkPackage && checkRendered && !checkRenderedPackage) throw Error("Run package and rendered fixture checks separately, or explicitly select the six-unit rendered-package fixture.");
 if (origin !== "https://william.biggers.family" || !destination || !greenhouseTarget(destination)) throw Error("Explicit deployment origin and hosted GREENHOUSE_JOB_URL required. This performs one public metadata read, never an application.");
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -49,7 +50,7 @@ try {
   assert.match(result.inspection.fingerprint, /^[a-f0-9]{64}$/);
   await page.getByRole("heading", { name: "Greenhouse job-specific preflight", exact: true }).waitFor();
   let renderedEvidence;
-  if (checkRendered) {
+  const verifyRenderedUI = async (expectedPackageDigest) => {
     const pendingRender = page.waitForResponse(response => response.url().endsWith("/job-search/api/executor/render"), { timeout: 60000 });
     await page.getByRole("button", { name: "Verify rendered controls (no applicant data)", exact: true }).click();
     const renderedResponse = await pendingRender, renderedResult = await renderedResponse.json();
@@ -57,11 +58,24 @@ try {
     assert.ok(renderedResult.rendered, JSON.stringify(renderedResult));
     const report = renderedResult.rendered;
     assert.equal(report.execution_enabled, false); assert.equal(report.values_collected, false); assert.equal(report.applicant_data_entered, false); assert.equal(report.interactive_takeover_available, false);
+    assert.equal(report.native_http_denial_verified, true); assert.equal(report.network_policy, "native-http-denied-anonymous-proxy-v1");
     assert.equal(report.destination, destination); assert.match(report.form_fingerprint, /^[a-f0-9]{64}$/);
     assert.ok(report.form.controls.length > 0);
     await page.getByRole("heading", { name: "Rendered Greenhouse control review", exact: true }).waitFor();
-    renderedEvidence = { fingerprint: report.form_fingerprint, controlCount: report.form.controls.length, questionStructureMatches: report.questions_match_metadata, interventions: report.interventions, observation: report.observation, assetCount: report.observed_assets.length, valuesCollected: false, executionEnabled: false };
-  }
+    const plan = renderedResult.control_plan;
+    if (expectedPackageDigest) {
+      assert.ok(plan, "Stored preparation must compile to an exact control plan");
+      assert.equal(plan.package_digest, expectedPackageDigest); assert.equal(plan.execution_enabled, false); assert.equal(plan.applicant_data_entered, false);
+      assert.equal(plan.ordinary_bindings_complete, true);
+      await page.getByRole("heading", { name: "Exact preparation-to-control mapping", exact: true }).waitFor();
+    }
+    renderedEvidence = { fingerprint: report.form_fingerprint, controlCount: report.form.controls.length, questionStructureMatches: report.questions_match_metadata, nativeHttpDenialVerified: report.native_http_denial_verified, networkPolicy: report.network_policy, interventions: report.interventions, observation: report.observation, assetCount: report.observed_assets.length, valuesCollected: false, executionEnabled: false, ...(plan ? { controlPlanDigest: plan.plan_digest, boundControlCount: plan.bindings.length, unmappedRenderedControls: plan.rendered_only_controls } : {}) };
+    if (process.env.CAPTURE_PUBLIC_FORM === "1") {
+      await mkdir("test-results", { recursive: true });
+      await writeFile("test-results/greenhouse-public-form.json", JSON.stringify({ inspection: result.inspection, rendered: report }, null, 2));
+    }
+  };
+  if (checkRendered && !checkRenderedPackage) await verifyRenderedUI();
   let packageDigest;
   if (checkPackage) {
     const contact = { first_name: "Fictional", last_name: "Candidate", email: "fixture@example.invalid", phone: "+1 202 555 0100" };
@@ -89,6 +103,12 @@ try {
     assert.equal(exact.package.documents[0].content, fixtureDraft.data.content);
     assert.equal(exact.package.package_digest, approvedBody.digest);
     assert.equal(exact.package.execution_enabled, false);
+    if (checkRenderedPackage) {
+      const again = page.waitForResponse(response => response.url().endsWith("/job-search/api/executor/inspect"));
+      await page.getByRole("button", { name: "Inspect this employer form (no applicant data)", exact: true }).click();
+      assert.equal((await again).status(), 200);
+      await verifyRenderedUI(approvedBody.digest);
+    }
     await page.getByRole("button", { name: "Applications", exact: true }).click();
     await page.getByText("Exact package approved — execution pending", { exact: true }).waitFor();
     const changed = await api("records", { kind: "profile", id: fixtureProfile.id, expected_revision: fixtureProfile.revision, data: fixtureProfile.data });

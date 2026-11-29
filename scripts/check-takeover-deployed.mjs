@@ -11,7 +11,7 @@ const cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
 await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
 const api = (body) => context.request.post(`${origin}/job-search/api/executor/takeover`, { headers: { Origin: origin }, data: body, timeout: 60000 });
-let deleted = false, id, socket, stage = "register", lastHttpStatus;
+let deleted = false, id, socket, stage = "register", lastHttpStatus, diagnostic;
 try {
   await page.goto(`${origin}/job-search/workspace`, { waitUntil: "networkidle" });
   await page.getByLabel("Workspace name (a nickname is fine)").fill(`Takeover cloud fixture ${Date.now()}`);
@@ -29,6 +29,10 @@ try {
   stage = "view";
   const view = await api({ action: "view", id, confirmation: "OPEN PRIVATE FICTIONAL CONTROL" });
   lastHttpStatus = view.status();
+  if (!view.ok()) {
+    const failed = await view.json().catch(() => ({}));
+    diagnostic = /^(practice_view_[a-z_]+_unavailable|private_transport_failure)$/.test(failed.diagnostic ?? "") ? failed.diagnostic : "controlled-stop";
+  }
   assert.equal(view.status(), 200, "Private view capability unavailable");
   const ticket = await view.json();
   // Bearer capability remains in memory. Never print it, record network traces, or save screenshots.
@@ -83,7 +87,7 @@ try {
   console.log(JSON.stringify(evidence, null, 2));
 } catch (error) {
   // URL/parser/transport errors can carry bearer-bearing input. Never print the error or stack.
-  console.error(JSON.stringify({ fictionalTakeoverCheckFailed: true, stage, lastHttpStatus, errorClass: error instanceof Error ? error.name : "unknown", automaticRetry: false }));
+  console.error(JSON.stringify({ fictionalTakeoverCheckFailed: true, stage, lastHttpStatus, diagnostic, errorClass: error instanceof Error ? error.name : "unknown", automaticRetry: false }));
   process.exitCode = 1;
 } finally {
   socket?.close();

@@ -20,13 +20,17 @@ const browser = await chromium.launch({ headless: true });
 try {
   let contacted = [];
   const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1280, height: 900 } });
-  await context.route("**/*", async route => {
-    contacted.push(route.request().url());
-    if (route.request().url() === destination) await route.fulfill({ contentType: "text/html", body: html });
-    else if (route.request().url() === asset) await route.fulfill({ contentType: "text/javascript", body: script });
-    else throw Error("Unexpected request escaped inspection policy");
-  });
-  const report = await inspectGreenhouseRendered(context, result.inspection);
+  let nativeRequests = 0;
+  await context.route("**/*", async route => { nativeRequests++; await route.abort(); });
+  const publicFetch = async (url, options) => {
+    contacted.push(String(url));
+    assert.equal(options.method, "GET"); assert.equal(options.redirect, "manual"); assert.equal(options.credentials, "omit");
+    if (url === destination) return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+    if (url === asset) return new Response(script, { headers: { "content-type": "text/javascript; charset=utf-8" } });
+    throw Error("Unexpected public proxy destination");
+  };
+  const report = await inspectGreenhouseRendered(context, result.inspection, publicFetch);
+  assert.equal(nativeRequests, 0, "The browser must never fall back to native egress, even for approved resources");
   assert.equal(report.form.controls.length, 1);
   assert.equal(report.form.controls[0].id, "first_name");
   assert.equal(report.questions_match_metadata, true);
@@ -54,12 +58,11 @@ try {
   for (const scenario of ["redirect", "multiple-forms", "wrong-content-type"]) {
     const rejected = await browser.newContext({ serviceWorkers: "block" });
     const reached = [];
-    await rejected.route("**/*", async route => {
-      reached.push(route.request().url());
-      if (scenario === "redirect") await route.fulfill({ status: 302, headers: { location: "https://untrusted.example/redirect" } });
-      else await route.fulfill({ contentType: scenario === "wrong-content-type" ? "application/json" : "text/html", body: "<form></form><form></form>" });
-    });
-    await assert.rejects(inspectGreenhouseRendered(rejected, result.inspection), undefined, scenario);
+    const rejectedFetch = async url => {
+      reached.push(String(url));
+      return scenario === "redirect" ? new Response(null, { status: 302, headers: { location: "https://untrusted.example/redirect" } }) : new Response("<form></form><form></form>", { headers: { "content-type": scenario === "wrong-content-type" ? "application/json" : "text/html" } });
+    };
+    await assert.rejects(inspectGreenhouseRendered(rejected, result.inspection, rejectedFetch), undefined, scenario);
     assert.deepEqual(reached, [destination], "Redirect target must never reach the network");
     await rejected.close();
   }

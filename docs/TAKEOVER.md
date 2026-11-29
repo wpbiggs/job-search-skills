@@ -50,3 +50,9 @@ Official references: [Browser Run structured handoff](https://developers.cloudfl
 - No employer was contacted, no candidate data supplied, no application submitted and no real receipt captured. These remain infrastructure tests, not evidence of achieving the six-part application-agent objective.
 
 The fictional transport proves none of the following: permitted real-employer disclosure, approved ordinary-package/rendered-form binding, browser-level egress enforcement across eviction/reconnect, safe handling of legal/sensitive questions in an employer form, verified session resumption, an autonomous final-action grant, receipt capture or real outcomes. Context routing is not a durable security boundary after controller eviction or a disconnected driver; employer execution needs an independently enforced egress policy and exact grants. Never silently substitute ordinary preparation approval for these missing permissions. Existing governing instructions still reserve final submission to the candidate.
+
+### Actual transport verification — 2026-11-29
+
+The corrected deployed fixture passed at `2026-11-29T18:32:51.377Z`: a real Cloudflare structured handoff paused, a minted tab capability established an actual viewer WebSocket and answered a read-only CDP request, and cancellation closed that already-established connection. The cancelled generation could not mint another link; status was erased and the private export contained neither control URLs nor session identity. The temporary account was deleted. No bearer URL, network trace or screenshot was saved; ignored `test-results/takeover-deployed.json` contains non-secret verification facts only.
+
+This closes the previously unverified **fictional connected-viewer revocation** check, not real-employer takeover, authentication handling, safe resume, applicant disclosure or submission. No candidate information or employer page was involved.

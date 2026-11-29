@@ -99,6 +99,26 @@ test("website-only owner-scoped approval cannot be exercised through an assistan
     assert.deepEqual(await other.list(), []);
   } finally { f.db.close(); }
 });
+test("rendered package mapping passes only an owned current preparation ID, never contents or execution authority", async () => {
+  const f = await fixture();
+  try {
+    const approved = await f.packages.approve(await f.approval()), calls: unknown[] = [];
+    const service = { async fetch(request: Request) { calls.push(await request.json()); return Response.json({ live_submission_enabled: false }); } };
+    const executor = new ExecutorStore(f.store, service, ["job-boards.greenhouse.io"], "https://example.com");
+    await assert.rejects(executor.render(f.job.id, crypto.randomUUID()), /owned preparation package/);
+    const otherStore = new WorkspaceStore(f.db, f.otherId, "website");
+    const otherJob = await otherStore.save({ kind: "job", expected_revision: 0, data: f.job.data });
+    const other = new ExecutorStore(otherStore, service, ["job-boards.greenhouse.io"], "https://example.com");
+    await assert.rejects(other.render(otherJob.id, approved.id), /owned preparation package/);
+    assert.equal(calls.length, 0);
+    await executor.render(f.job.id, approved.id);
+    assert.deepEqual(calls, [{ operation: "render", user_id: f.userId, destination: f.job.data.source_url, package_id: approved.id }]);
+    assert.equal(JSON.stringify(calls).includes(String(f.resume.data.content)), false);
+    await f.packages.cancel(approved.id);
+    await assert.rejects(executor.render(f.job.id, approved.id), /owned preparation package/);
+    assert.equal(calls.length, 1);
+  } finally { f.db.close(); }
+});
 for (const kind of ["job", "profile", "resume", "cover"] as const) test(`saved ${kind} revisions invalidate a linked approved package synchronously`, async () => {
   const f = await fixture();
   try {

@@ -84,6 +84,6 @@ test("render operation is website-only, owner scoped and paused before any priva
     await executor(store).pause(true); await assert.rejects(executor(store).render(job.id), /paused/);
     assert.equal(calls.length, 0);
     await executor(store).pause(false); await executor(store).render(job.id);
-    assert.deepEqual(calls, [{ operation: "render", destination }]);
+    assert.deepEqual(calls, [{ operation: "render", user_id: userId, destination }]);
   } finally { db.close(); }
 });

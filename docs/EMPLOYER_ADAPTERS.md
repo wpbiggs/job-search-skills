@@ -126,6 +126,8 @@ Run separately from `CHECK_PACKAGE_FIXTURE=1`; do not widen the daily budget to 
 
 ## Unfinished execution work
 
+See [public browser boundary and exact control compilation](PUBLIC_BROWSER_BOUNDARY.md) for the new native-HTTP-denied anonymous proxy and preparation-to-control mapping. These are not disclosure/execution grants. The [fictional connected-viewer cancellation check](TAKEOVER.md#actual-transport-verification--2026-11-29) passed on November 29; real-employer takeover remains unverified.
+
 The separate [fictional takeover controller](TAKEOVER.md) now implements owner-bound persistent pause/control/close infrastructure. It cannot open employer pages or consume preparation packages; it does not close the real-employer takeover gap below.
 
 1. Bind the implemented ordinary package to a verified rendered-form revision and a separately permitted execution grant. Current approval binds job, profile, documents and public question metadata; it does not waive pending takeover, rendered-form or final-action policy gates.

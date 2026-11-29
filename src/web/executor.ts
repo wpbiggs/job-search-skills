@@ -1,12 +1,13 @@
 import { escapeHtml as esc } from "../security.ts";
 import type { ExecutorRow } from "../executor-store.ts";
 import type { GreenhouseResult } from "../employer-greenhouse.ts";
-import { greenhouseReview, renderedReview } from "./employer-review.ts";
+import { greenhouseReview, renderedReview, controlPlanReview } from "./employer-review.ts";
 import type { RenderedInspection } from "../employer-rendered.ts";
 import { mountPackageReview, mountPackageHistory } from "./package-review.ts";
 import type { PackageSummary } from "../application-package-store.ts";
 import type { RecordRow } from "../store.ts";
 import { mountTakeover } from "./takeover.ts";
+import type { GreenhouseControlPlan } from "../employer-control-plan.ts";
 
 type Api = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
 export async function mountExecutor(section: Element, jobId: string, drafts: RecordRow[], api: Api, busy: (action: () => Promise<void>) => Promise<void>, refresh: () => Promise<void>) {
@@ -30,9 +31,10 @@ export async function mountExecutor(section: Element, jobId: string, drafts: Rec
       review.append(verify, rendered);
       verify.addEventListener("click", () => void busy(async () => {
         rendered.replaceChildren();
-        const response = await api<{ rendered?: RenderedInspection; reason?: string }>("executor/render", "POST", { job_id: jobId });
+        const preparation = (state.packages ?? []).find(item => item.job_id === jobId && item.status === "approved" && Date.parse(item.expires_at) > Date.now());
+        const response = await api<{ rendered?: RenderedInspection; control_plan?: GreenhouseControlPlan; reason?: string }>("executor/render", "POST", { job_id: jobId, ...(preparation ? { package_id: preparation.id } : {}) });
         if (!box.isConnected) return;
-        if (response.rendered) rendered.innerHTML = renderedReview(response.rendered);
+        if (response.rendered) rendered.innerHTML = renderedReview(response.rendered) + (response.control_plan ? controlPlanReview(response.control_plan) : "");
         else rendered.textContent = response.reason ?? "Rendered verification stopped. No applicant data was entered.";
       }));
       mountPackageReview(review, jobId, result.inspection, drafts, api, busy, refresh);

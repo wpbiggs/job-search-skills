@@ -29,6 +29,7 @@ export default {
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let deadlineClose: Promise<void> | undefined;
     let operation: "inspect" | "render" | "fixture" | "run" | "takeover" | undefined;
+    let readOnlyStage = "command";
     try {
       const input = command.parse(await jsonBody(request, 2000));
       operation = input.operation;
@@ -51,12 +52,14 @@ export default {
       let metadata: GreenhouseInspection | undefined;
       let preparation: { package: string; digest: string } | null = null;
       if (input.operation === "render") {
+        readOnlyStage = "public_metadata";
         if (!greenhouseTarget(destination)) return Response.json({ status: "needs_user", reason: "Rendered verification currently supports exact hosted Greenhouse requisitions only.", applicant_data_entered: false, live_submission_enabled: false });
         if (!await claimInspectionBudget(env.DB, 2)) return Response.json({ status: "needs_user", reason: "Rendered inspection needs two remaining metadata/browser budget units; no automatic retry." }, { status: 429 });
         const inspected = await inspectGreenhouse(destination);
         if (!("inspection" in inspected)) return Response.json(inspected);
         metadata = inspected.inspection;
         if (input.package_id) {
+          readOnlyStage = "package_binding";
           preparation = await env.DB.prepare(`SELECT p.package,p.digest FROM application_packages p
             JOIN records j ON j.id=p.job_id AND j.user_id=p.user_id AND j.revision=p.job_revision
             JOIN records r ON r.id=p.profile_id AND r.user_id=p.user_id AND r.revision=p.profile_revision
@@ -78,9 +81,13 @@ export default {
       context.setDefaultTimeout(10000);
       if (input.operation === "render") {
         if (!metadata) throw new Error("Missing inspected metadata");
+        readOnlyStage = "native_http_boundary";
         if (!await verifyNativeHttpDenied(browser, `${env.FIXTURE_ORIGIN}/job-search/workspace/executor-fixture`)) throw new Error("Native HTTP deny boundary unverified");
+        readOnlyStage = "anonymous_proxy_render";
         const rendered = await inspectGreenhouseRendered(context, metadata, fetch, true);
+        readOnlyStage = "control_compilation";
         const plan = preparation ? await compileGreenhouseControlPlan(JSON.parse(preparation.package) as ApplicationPackage, metadata, rendered) : undefined;
+        readOnlyStage = "source_recheck";
         if (preparation && !await env.DB.prepare("SELECT id FROM application_packages WHERE id=? AND user_id=? AND digest=? AND status='approved' AND expires_at>?")
           .bind(input.package_id!, input.user_id, preparation.digest, new Date().toISOString()).first()) throw new HttpError(409, "Preparation changed during rendered mapping.");
         const result = { rendered, ...(plan ? { control_plan: plan } : {}), live_submission_enabled: false };
@@ -106,6 +113,7 @@ export default {
       return Response.json(result);
     } catch (error) {
       if (operation === "takeover") return Response.json({ status: "needs_user", reason: "Takeover unavailable, changed or closing. Check its status; do not retry a start automatically.", diagnostic: error instanceof HttpError ? error.message : "private_transport_failure", execution_enabled: false }, { status: error instanceof HttpError ? error.status : 503 });
+      if (operation === "render") return Response.json({ status: "needs_user", reason: "Public rendered verification stopped. No applicant data was entered; no automatic retry.", diagnostic: readOnlyStage, execution_enabled: false }, { status: error instanceof HttpError ? error.status : 503 });
       return Response.json(operation === "run" || operation === "fixture"
         ? { status: "uncertain", reason: "Browser service interrupted. Check the attempt; do not retry automatically." }
         : { status: "needs_user", reason: "Read-only inspection interrupted or destination unsupported. No applicant data was entered; no automatic retry." }, { status: 503 });

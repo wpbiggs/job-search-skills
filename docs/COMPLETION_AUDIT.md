@@ -56,3 +56,7 @@ The active objective is an application agent, not merely preparation storage. Cu
 6. **Capture confirmations and track responses without blind retries:** fixture execution and one-use/uncertain-attempt safeguards exist; manual receipt/outcome assertions remain explicitly candidate-reported. No employer-specific production receipt verifier, real employer confirmation or automated response capture is proven.
 
 See `EMPLOYER_ADAPTERS.md` for deployed versions, test evidence, safe-stop findings and remaining execution work. Real employer submissions and independently verified receipts remain zero. Draft PR #3 and issue #2 remain open; local and deployed fixture passes do not establish hosted CI or career outcomes.
+
+### November 29 continuation
+
+Actual Cloudflare fictional takeover transport now has evidence of a connected viewer being closed on cancellation, stale generation denial and export exclusion (`TAKEOVER.md`). Anonymous public rendering now uses a native-HTTP-denied browser plus a bounded trusted proxy, with a separate platform-denial witness, and can compile a current owned preparation package to exact rendered control IDs/payload hashes (`PUBLIC_BROWSER_BOUNDARY.md`). Compilation neither enters values nor grants disclosure/execution authority; unmapped widgets and other interventions remain stops. These are advances toward requirements 3–5, not proof of real-employer authentication/takeover, safe resume or submission. Requirements 1–2 and 6 still lack a verified real pilot; actual employer submissions and receipts remain zero.

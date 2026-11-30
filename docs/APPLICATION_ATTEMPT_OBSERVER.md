@@ -1,0 +1,34 @@
+# Application attempt observation — local transport component
+
+This component is **not a production receipt verifier, submission runner, employer API or permission grant**. It is not connected to a website/MCP route, D1 record, production takeover or employer network policy. No deployed code imports it. It cannot mark a job applied or authorize a new attempt. The current contract reserves final action and submission/outcome confirmation to the candidate.
+
+## What is implemented
+
+`src/application-attempt-observer.ts` binds an in-memory observation to an attempt ID, owner identity, package/rendered/resource fingerprints, the exact outbound body digest and a reviewed confirmation-content digest. Observation endpoints must be distinct, exact, same-origin HTTPS URLs under the hosted Greenhouse origin, without query parameters, credentials or fragments; endpoint discovery is deliberately not implemented. The window is at most thirty minutes. Unknown binding fields, invalid digests and stale/future windows are rejected.
+
+`src/application-attempt-browser.ts` passively attaches before the candidate's action. It does not click, fill, upload, fetch, route/continue requests or open network access. It follows the actual Playwright request object for the main-frame POST to the exact submission endpoint, hashes its exact body bytes (not reserialized JSON), and correlates only the response belonging to that request. Async processing is serialized so a fast response cannot overtake request hashing. Query/response contents, cookies, tokens, headers and raw request bodies are not returned or logged.
+
+The observer accepts one exact, non-redirected write, then its non-redirected 2xx response, then confirmation content on the exact reviewed URL. Confirmation text is normalized and hashed inside a new isolated world using clean built-ins; editable controls/scripts/styles are excluded, raw confirmation text never returns, and the page URL is rechecked. It does not trust a page's `postMessage`, console output or self-reported receipt ID. A matching confirmation URL or text alone proves nothing.
+
+Unrelated network events are filtered before entering the serialized queue. At most one hundred observation tasks may be pending; overflow interrupts certainty rather than retaining an unbounded page-generated event backlog.
+
+One request/response plus matching confirmation yields only `transport_correlated`, with source digests and timestamps. Every result has `application_submitted: false`, `automatic_retry: false`, `candidate_confirmation_required: true`, and `evidence_scope: browser-transport-correlation-only`. No receipt ID is invented. The caller must still distinguish transport evidence from actual application acceptance and obtain candidate confirmation before an applied assertion.
+
+Changed/oversized/unreadable bodies, foreign frames, redirected or repeated writes, failed/ambiguous responses, wrong confirmation content, request failure, page/context closure, browser disconnection, expiry and backwards clock changes stop or preserve uncertainty. Even a duplicate write after an initially correlated success makes the result uncertain. A matching write arriving after expiry is counted as potentially sent, never classified as a retryable no-op. `not_observed` means no matching write was observed in this observer's lifetime, **not** proof that no employer submission exists elsewhere. Closing detaches listeners and drains queued events.
+
+## Validation
+
+- `npm test`: 181 local Node tests, including 23 core observation tests and three adapter tests for unrelated-event filtering, queue overflow, disconnect handling and listener cleanup. Core cases cover correlation, changed bindings, non-2xx results, duplicates, interruptions, clocks and immutable summaries.
+- Typechecks, the 17 Python tests and the existing frozen-resource/rendered Chromium checks also pass locally. No cloud browser or deployed regression run was used for this increment.
+- `npm run test:receipts`: eleven local, fully intercepted Chromium scenarios; exact success transport, response loss, changed/oversized payloads, duplicate write, a fake success page with no POST, rejection, changed confirmation, foreign-frame write, page closure and context closure. Confirmation hashing resists page monkeypatching and excludes a private sentinel field. There are no real employer requests. The test's final click is on a fictional fixture only.
+- The test command is included in the workspace GitHub Actions job. This is not a claim that billing-blocked hosted CI ran.
+
+## Still required before real use
+
+- Durable owner/epoch/revision checks, lease/one-use claims and reconciliation history must surround observation. The owner field here is a binding, **not an authorization check**. This in-memory class cannot prevent another process/browser from submitting, survive an eviction, or establish cross-session deduplication. It must not replace existing persistent uncertain-attempt guards.
+- Exact endpoint, body, confirmation semantics and source bindings need independent live-provider review and explicit destination/payload approval. No production request or confirmation format is assumed. Dynamic CSRF/CAPTCHA/fingerprint fields cannot be invented or silently added to a reviewed payload. Query-bearing confirmation URLs are deliberately unsupported rather than stripped or followed.
+- Response bodies/receipt identifiers and employer rejection semantics are not parsed. A 2xx response can contain an error or be followed by a misleading page; this is why correlation is not application acceptance. Header arrival is not necessarily complete response delivery. Failed requests downgrade certainty, but no stronger receipt claim follows from their absence.
+- Playwright materializes `postDataBuffer()` before its 100,000-byte processing check. This is **not** a streaming allocation limit or a network-write gate. Future execution must enforce outbound bytes before dispatch with a separately trusted boundary.
+- A confirmation DOM may contain untrusted or misleading content. Isolated hashing protects the extraction mechanism from monkeypatching, not the truth of that content. It is not a script sandbox or proof of employer acceptance.
+- Observer setup must be before any possible final action, in the correct fresh owned page/session. Capturing an already-sent request, resuming after an unknown disconnect or synthesizing events cannot recover missing evidence. Browser-disconnect hooks are implemented but only page/context closure has local Chromium test evidence; durable cloud/reconnect behavior is unverified.
+- Real employer takeover/resume, all-channel egress enforcement, permitted entry/upload, production receipt storage, response tracking and a real reviewed pilot remain absent. Neither this component nor the cached resource snapshot enables autonomous submission.

@@ -71,3 +71,14 @@ test("unverified native HTTP boundary remains an intervention and rendered-only 
   assert.ok(plan.interventions.some(item => item.code === "native_boundary_unverified"));
   assert.equal(controlPlanReview(plan).includes("<img src="), false); assert.equal(plan.execution_enabled, false);
 });
+test("exact content snapshot digest is bound into rendered and preparation-control fingerprints", async () => {
+  const f = await fixture();
+  const first = await reviewRenderedForm(f.metadata, f.form, { ...f.observed, resource_snapshot_digest: "a".repeat(64) });
+  const second = await reviewRenderedForm(f.metadata, f.form, { ...f.observed, resource_snapshot_digest: "b".repeat(64) });
+  assert.notEqual(first.form_fingerprint, second.form_fingerprint);
+  const firstPlan = await compileGreenhouseControlPlan(f.exact, f.metadata, first);
+  const secondPlan = await compileGreenhouseControlPlan(f.exact, f.metadata, second);
+  assert.notEqual(firstPlan.plan_digest, secondPlan.plan_digest);
+  await assert.rejects(compileGreenhouseControlPlan(f.exact, f.metadata, { ...first, observation: second.observation }), /binding changed/);
+  await assert.rejects(reviewRenderedForm(f.metadata, f.form, { ...f.observed, resource_snapshot_digest: "not-a-hash" }));
+});

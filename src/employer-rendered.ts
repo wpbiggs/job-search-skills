@@ -23,7 +23,7 @@ export const renderedFormSchema = z.object({
   legal_notices: z.array(z.string().max(500)).max(20), challenge_present: z.boolean(), password_present: z.boolean(), frames_present: z.boolean(),
 }).strict();
 export type RenderedForm = z.infer<typeof renderedFormSchema>;
-export type RenderedObservation = { assets: string[]; blocked_writes: number; blocked_active_resources: number; blocked_decorative_resources: number; blocked_websockets: number; popup_attempts: number; load_failures: number; stable: boolean; request_limit_reached: boolean; native_http_denial_verified?: boolean };
+export type RenderedObservation = { assets: string[]; blocked_writes: number; blocked_active_resources: number; blocked_decorative_resources: number; blocked_websockets: number; popup_attempts: number; load_failures: number; stable: boolean; request_limit_reached: boolean; native_http_denial_verified?: boolean; resource_snapshot_digest?: string };
 export type RenderedIntervention = { code: string; control: string | null; reason: string };
 export type RenderedInspection = {
   adapter: "greenhouse-rendered-v1"; destination: string; metadata_fingerprint: string; form_fingerprint: string; checked_at: string;
@@ -93,8 +93,9 @@ export async function reviewRenderedForm(metadata: GreenhouseInspection, raw: un
   if (assets.some(asset => !greenhouseStaticAsset(asset, asset.endsWith(".css") ? "stylesheet" : "script"))) throw new HttpError(409, "Unapproved rendered asset.");
   const { assets: _assets, ...observation } = observed;
   const networkPolicy = "native-http-denied-anonymous-proxy-v1" as const;
+  if (observed.resource_snapshot_digest !== undefined && !/^[a-f0-9]{64}$/.test(observed.resource_snapshot_digest)) throw new HttpError(409, "Invalid resource content binding.");
   const result: RenderedInspection = { adapter: "greenhouse-rendered-v1", destination: metadata.destination, metadata_fingerprint: metadata.fingerprint, network_policy: networkPolicy, native_http_denial_verified: observed.native_http_denial_verified === true,
-    form_fingerprint: await hash(JSON.stringify({ adapter: "greenhouse-rendered-v1", metadata_fingerprint: metadata.fingerprint, form, assets, network_policy: networkPolicy, javaScriptEnabled: true, viewport: { width: 1280, height: 900 } })),
+    form_fingerprint: await hash(JSON.stringify({ adapter: "greenhouse-rendered-v1", metadata_fingerprint: metadata.fingerprint, form, assets, network_policy: networkPolicy, ...(observed.resource_snapshot_digest ? { resource_snapshot_digest: observed.resource_snapshot_digest } : {}), javaScriptEnabled: true, viewport: { width: 1280, height: 900 } })),
     checked_at: new Date(now).toISOString(), form, observed_assets: assets, questions_match_metadata: matches, interventions, observation,
     applicant_data_entered: false, values_collected: false, execution_enabled: false, interactive_takeover_available: false };
   if (new TextEncoder().encode(JSON.stringify({ rendered: result })).byteLength > 23000) throw new HttpError(413, "Rendered review exceeds the bounded inspection contract.");

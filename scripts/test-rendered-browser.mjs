@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { describeRenderedForm, inspectGreenhouseRendered } from "../src/employer-rendered-browser.ts";
 import { inspectGreenhouse } from "../src/employer-greenhouse.ts";
+import { EmployerResourceSnapshot } from "../src/employer-resource-snapshot.ts";
 
 const destination = "https://job-boards.greenhouse.io/fictional/jobs/123";
 const asset = "https://job-boards.cdn.greenhouse.io/assets/root-Abcd_123.js";
@@ -42,7 +43,34 @@ try {
   assert.equal(JSON.stringify(report).includes("PRIVATE"), false);
   assert.ok(report.interventions.some(item => item.code === "legal_notice"));
   assert.equal(report.execution_enabled, false);
+  assert.match(report.observation.resource_snapshot_digest, /^[a-f0-9]{64}$/);
   await context.close();
+
+  // Fictional entry only: cached replay must never fall back to a new public fetch,
+  // even when a script encodes an input value into an otherwise allowlisted CDN path.
+  const frozen = new EmployerResourceSnapshot(destination);
+  const cachedHtml = `<h1>Fictional</h1><input id="fictional"><script src="${asset}"></script>`;
+  const cachedScript = `document.getElementById('fictional').addEventListener('input', e => {
+    const script=document.createElement('script');script.src='https://job-boards.cdn.greenhouse.io/assets/leak-'+e.target.value+'.js';document.head.append(script);
+  });`;
+  await frozen.record(destination, "document", { status: 200, headers: { "content-type": "text/html" }, body: cachedHtml, bytes: new TextEncoder().encode(cachedHtml).byteLength });
+  await frozen.record(asset, "script", { status: 200, headers: { "content-type": "text/javascript" }, body: cachedScript, bytes: new TextEncoder().encode(cachedScript).byteLength });
+  const { digest } = await frozen.seal();
+  const replay = await browser.newContext({ serviceWorkers: "block" });
+  let fallbackRequests = 0, denied = 0;
+  await replay.route("**/*", async route => { fallbackRequests++; await route.abort(); });
+  await replay.route("**/*", async route => {
+    try {
+      const req = route.request();
+      const result = await frozen.replay(destination, digest, req.url(), req.isNavigationRequest() ? "document" : "script", req.method());
+      await route.fulfill(result);
+    } catch { denied++; await route.abort(); }
+  });
+  const replayPage = await replay.newPage(); await replayPage.goto(destination);
+  const deniedRequest = replayPage.waitForEvent("requestfailed", request => request.url().includes("/assets/leak-"));
+  await replayPage.locator('#fictional').fill('FIXTURE_123'); await deniedRequest;
+  assert.equal(denied, 1); assert.equal(fallbackRequests, 0);
+  await replay.close();
 
   // Direct extraction proves values in all supported editable elements are excluded.
   const clean = await browser.newContext();
@@ -66,5 +94,5 @@ try {
     assert.deepEqual(reached, [destination], "Redirect target must never reach the network");
     await rejected.close();
   }
-  console.log("Passed: isolated-world extraction resists page monkeypatching; writes/unknown GETs/sockets/popups denied; no values collected; legal notice detected; value-only changes excluded from fingerprints. No real employer requests.");
+  console.log("Passed: isolated-world extraction resists page monkeypatching; writes/unknown GETs/sockets/popups denied; no values collected; legal notice detected; value-only changes excluded from fingerprints; exact content snapshot captured; frozen fictional replay blocks input-triggered CDN-path leakage with zero fetch/native fallback. No real employer requests.");
 } finally { await browser.close(); }

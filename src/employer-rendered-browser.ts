@@ -2,6 +2,7 @@ import type { BrowserContext, Page } from "@cloudflare/playwright";
 import { greenhouseStaticAsset, renderedFormSchema, reviewRenderedForm, type RenderedObservation, type RenderedForm } from "./employer-rendered.ts";
 import type { GreenhouseInspection } from "./employer-greenhouse.ts";
 import { proxyEmployerPublicResource, type PublicProxyResource } from "./employer-public-proxy.ts";
+import { EmployerResourceSnapshot } from "./employer-resource-snapshot.ts";
 
 // Literal JavaScript avoids transpiler-injected helpers in serialized callbacks.
 // The isolated world has clean built-ins even when the page replaces its own prototypes.
@@ -74,6 +75,7 @@ export async function describeRenderedForm(page: Page, destination: string): Pro
 export async function inspectGreenhouseRendered(context: BrowserContext, metadata: GreenhouseInspection, fetchPublic: typeof fetch = fetch, nativeHttpDenialVerified = false) {
   const observed: RenderedObservation = { assets: [], blocked_writes: 0, blocked_active_resources: 0, blocked_decorative_resources: 0, blocked_websockets: 0, popup_attempts: 0, load_failures: 0, stable: true, request_limit_reached: false, native_http_denial_verified: nativeHttpDenialVerified };
   const page = await context.newPage();
+  const snapshot = new EmployerResourceSnapshot(metadata.destination);
   let mainLoaded = false, requests = 0, publicBytes = 0;
   // Serialize bounded public reads so a page cannot multiply the per-resource bound
   // into unbounded in-flight buffers. The service's browser deadline still applies.
@@ -101,6 +103,7 @@ export async function inspectGreenhouseRendered(context: BrowserContext, metadat
         const fetched = await proxyEmployerPublicResource(metadata.destination, request.url(), resource, fetchPublic);
         publicBytes += fetched.bytes;
         if (publicBytes > 8 * 1024 * 1024) { observed.request_limit_reached = true; await route.abort(); return; }
+        await snapshot.record(request.url(), resource, fetched);
         if (resource !== "document") observed.assets.push(request.url());
         await route.fulfill({ status: fetched.status, headers: fetched.headers, body: fetched.body });
       } catch { observed.load_failures++; await route.abort().catch(() => {}); }
@@ -121,6 +124,10 @@ export async function inspectGreenhouseRendered(context: BrowserContext, metadat
     const form = await describeRenderedForm(page, metadata.destination);
     if (JSON.stringify(first) !== JSON.stringify(form)) observed.stable = false;
     if (page.url() !== metadata.destination) throw Error("Rendered destination changed");
+    // End the anonymous loading phase and drain in-flight reads before freezing it.
+    await page.close(); await proxyTail;
+    const frozen = await snapshot.seal();
+    observed.resource_snapshot_digest = frozen.digest;
     return await reviewRenderedForm(metadata, form, observed);
   } finally { await page.close().catch(() => {}); await proxyTail; await Promise.allSettled(closing); }
 }

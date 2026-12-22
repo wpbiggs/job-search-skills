@@ -280,9 +280,12 @@ export class WorkspaceStore {
     const result = await this.db.prepare(`INSERT INTO reviews(job_id,user_id,action,draft_id,draft_revision,destination,confirmation,updated_at)
       SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM records WHERE id=? AND user_id=? AND revision=?)
       AND ((? IS NULL AND NOT EXISTS(SELECT 1 FROM records WHERE user_id=? AND kind='profile'))
-        OR EXISTS(SELECT 1 FROM records WHERE user_id=? AND kind='profile' AND id=? AND revision=?))
-      ON CONFLICT(job_id) DO UPDATE SET action=excluded.action,draft_id=excluded.draft_id,draft_revision=excluded.draft_revision,destination=excluded.destination,confirmation=excluded.confirmation,updated_at=excluded.updated_at RETURNING job_id`).bind(jobId, this.userId, body.action, draft.id, draft.revision, body.destination, body.confirmation, new Date().toISOString(), draft.id, this.userId, draft.revision, profile?.id ?? null, this.userId, this.userId, profile?.id ?? null, profile?.revision ?? 0).first();
-    if (!result) throw new HttpError(409, "Draft or profile changed during review. Review again.");
+         OR EXISTS(SELECT 1 FROM records WHERE user_id=? AND kind='profile' AND id=? AND revision=?))
+      AND (? <> 'submitted' OR NOT EXISTS(
+        SELECT 1 FROM submission_intents i JOIN submission_attempts a ON a.intent_id=i.id
+        WHERE i.user_id=? AND i.job_id=? AND i.status<>'cancelled'))
+      ON CONFLICT(job_id) DO UPDATE SET action=excluded.action,draft_id=excluded.draft_id,draft_revision=excluded.draft_revision,destination=excluded.destination,confirmation=excluded.confirmation,updated_at=excluded.updated_at RETURNING job_id`).bind(jobId, this.userId, body.action, draft.id, draft.revision, body.destination, body.confirmation, new Date().toISOString(), draft.id, this.userId, draft.revision, profile?.id ?? null, this.userId, this.userId, profile?.id ?? null, profile?.revision ?? 0, body.action, this.userId, jobId).first();
+    if (!result) throw new HttpError(409, "Draft or profile changed during review, or an opened handoff needs its own receipt. Refresh records.");
     await this.event(body.action, jobId);
   }
   async removeRecord(id: string, expectedRevision: number): Promise<void> {

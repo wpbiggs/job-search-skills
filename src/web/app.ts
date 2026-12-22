@@ -55,17 +55,17 @@ async function busy(action: () => Promise<void>) {
   try { await action(); } catch (error) { message(error instanceof Error ? error.message : "Something went wrong. Please try again."); }
   finally { buttons.forEach(({ button, disabled }) => { button.disabled = disabled; }); }
 }
-async function refresh() {
+async function refresh(focusHandoff?: string) {
   try { state = await api<State>("state"); }
   catch (error) { state = null; signInView(); if (!(error instanceof Error && error.message.includes("Sign in"))) message(String(error)); return; }
   const returnTo = new URLSearchParams(location.search).get("returnTo");
   if (returnTo?.startsWith("/job-search/oauth/authorize?") && returnTo.length < 10000 && !recoveryCode) { location.assign(returnTo); return; }
-  render();
+  render(focusHandoff);
 }
 function recoveryBanner(): string {
   return recoveryCode ? `<section class="box soft recovery" aria-labelledby="recovery-heading"><h2 id="recovery-heading">Save your recovery code now</h2><p>Keep this in your password manager or another safe offline place. It is shown only once and can restore access if you lose your passkey. Do not give it to your AI assistant.</p><code id="new-recovery">${esc(recoveryCode)}</code><div class="actions"><button id="saved-recovery">I saved it safely</button></div></section>` : "";
 }
-function render() {
+function render(focusHandoff?: string) {
   if (!state) return signInView();
   const labels: Record<string, string> = { overview: "Overview", applications: "Applications", profile: "My profile", jobs: "Jobs & drafts", connect: "Connect my AI", privacy: "Activity & privacy" };
   root.innerHTML = `<div class="toolbar"><div><p class="eyebrow">Your private workspace</p><h1>${esc(state.user.name)}</h1></div><div class="actions"><button id="refresh" class="secondary">Refresh records</button><button id="logout" class="secondary">Sign out</button></div></div>${recoveryBanner()}<nav class="tabs" aria-label="Workspace sections">${Object.entries(labels).map(([key, label]) => `<button data-tab="${key}" ${tab === key ? 'aria-current="page"' : ""}>${label}</button>`).join("")}</nav><div id="section">${tab === "overview" ? overviewView() : tab === "profile" ? profileView() : tab === "jobs" ? jobsView() : tab === "connect" ? connectView() : privacyView()}</div>`;
@@ -79,7 +79,7 @@ function render() {
     next.innerHTML = '<h2>Turn preparation into an application</h2><p>Review your saved materials, open the employer form yourself and record its confirmation. A daily search report does not submit applications.</p><button data-go="applications">Start an application</button>';
     document.querySelector("#section")!.prepend(next);
   }
-  wireSection();
+  wireSection(focusHandoff);
 }
 function overviewView(): string {
   const jobs = records("job"), drafts = records("draft"), submitted = [...new Set([...state!.reviews.filter(x => x.action === "submitted").map(x => x.job_id), ...state!.handoffs.filter(x => x.status === "submitted").map(x => x.job_id)])];
@@ -119,9 +119,9 @@ function importView(): string {
 function privacyPolicyView(): string {
   return `<section class="box"><h2>Private, not invisible to the host</h2><p>Profile, job, draft, review, and activity records are stored in a dedicated Cloudflare D1 database. Passkey public keys and hashed recovery/session credentials are stored for authentication; OAuth client grants live in a separate namespace. We do not store your passkey private key or biometric data.</p><p>This is not end-to-end encrypted storage: hosting administrators can access records. Connected assistants can read only the scopes you approve, but their providers have separate processing and retention policies. No inference runs here, and no employer receives anything from this service.</p><p>Keep secrets, government IDs, financial information, and confidential employer documents out. Limits: 250 records, 64 KiB per record, 2 MiB total. Up to 200 minimal activity events are retained; they do not contain draft bodies.</p><div class="actions"><a class="button" href="/job-search/api/export" download="job-search-workspace.json">Export my workspace</a><button id="add-passkey" class="secondary">Add another passkey</button></div><p class="muted">An export contains personal data. Save it privately. It excludes authentication credentials and tokens. Passkeys are specific to this site; a self-hosted deployment needs its own passkeys.</p></section><section class="box"><h2>Delete a record</h2><p>You can delete a job and its related records, or an individual draft or interview note, under Jobs &amp; drafts. Export first if you want to keep a copy.</p></section><section class="box"><h2>Activity you can inspect</h2><div id="activity"><p class="muted">Loading activity…</p></div></section><section class="box"><h2>Delete my workspace</h2><p>Deletes the active profile, jobs, drafts, reviews, activity, passkeys, recovery code, and sessions. Assistant access is revoked. This cannot erase exports or copies held by your assistant; hosting backups may persist for their retention period.</p><button id="delete-workspace" class="danger">Delete my entire workspace</button><p><a href="https://github.com/wpbiggs/job-search-skills/blob/main/docs/HOSTED_WORKSPACE.md">Full storage, retention, and self-hosting details ↗</a></p></section>`;
 }
-function wireSection() {
+function wireSection(focusHandoff?: string) {
   document.querySelectorAll<HTMLButtonElement>("[data-application-job]").forEach(button => button.onclick = () => {
-    selectedJob = button.dataset.applicationJob!; tab = "jobs"; render();
+    selectedJob = button.dataset.applicationJob!; tab = "jobs"; render(button.dataset.applicationHandoff);
   });
   if (tab === "privacy") {
     const section = document.createElement("section"); section.className = "box";
@@ -168,6 +168,8 @@ function wireSection() {
   document.querySelectorAll("[data-managed-kind] h3").forEach(heading => heading.classList.add("wrap"));
   if (tab === "jobs") {
     const assessments = state!.records.filter(record => record.kind === "assessment" && record.job_id === selectedJob);
+    const hasOpenedHandoff = state!.handoffs.some(item => item.job_id === selectedJob && item.status !== "cancelled" && item.attempt_id);
+    if (hasOpenedHandoff) document.querySelectorAll<HTMLButtonElement>('[data-review="submitted"]').forEach(button => { button.hidden = true; });
     const boxes = Array.from(document.querySelectorAll<HTMLElement>(".split > section > .box")).filter(box => box.querySelector("h3")?.textContent === "Evidence-based fit");
     assessments.forEach((record, index) => {
       const box = boxes[index]; if (!box) return;
@@ -197,7 +199,8 @@ function wireSection() {
   if (tab === "jobs" && selectedJob) {
     const section = document.querySelector(".split > section"), current = state!.outcomes.find(item => item.job_id === selectedJob);
     if (section) {
-      void mountHandoffs(section, selectedJob, records("draft").filter(record => record.job_id === selectedJob), api, refresh, busy).catch(error => message(error instanceof Error ? error.message : "Handoffs unavailable. Refresh before continuing."));
+      const submissionRecorded = state!.reviews.some(review => review.job_id === selectedJob && review.action === "submitted");
+      void mountHandoffs(section, selectedJob, records("draft").filter(record => record.job_id === selectedJob), api, refresh, busy, focusHandoff, submissionRecorded).catch(error => message(error instanceof Error ? error.message : "Handoffs unavailable. Refresh before continuing."));
       void mountExecutor(section, selectedJob, records("draft").filter(record => record.job_id === selectedJob), api, busy, refresh).catch(error => message(error instanceof Error ? error.message : "Executor unavailable. Live submission remains locked."));
       const box = document.createElement("section"); box.className = "box";
       box.innerHTML = `<h2>Outcome &amp; next step</h2><p>Record an event you personally know happened. This does not send a message, accept an offer, or create a scheduled reminder.</p>${current ? `<p><span class="badge success">Candidate-recorded: ${esc(current.status)}</span></p><p>${esc(current.note)}</p>${current.next_action_at ? `<small>Next action noted for ${esc(current.next_action_at)}</small>` : ""}` : ""}<form id="outcome-form"><label for="outcome-status">Known outcome</label><select id="outcome-status">${["interviewing", "offered", "accepted", "rejected", "withdrawn", "closed"].map(status => `<option ${current?.status === status ? "selected" : ""}>${status}</option>`).join("")}</select>${area("outcome-note", "What happened / next step", current?.note ?? "", true)}${field("outcome-date", "Optional next-action date (your local timezone)", "", "datetime-local")}<button>Record my outcome</button></form>`;

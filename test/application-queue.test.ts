@@ -40,12 +40,25 @@ test("opened and even cancelled/changed handoffs require outcome reconciliation,
   for (const status of ["requires_user", "stale", "expired", "cancelled"] as const) {
     const f = fixture(); f.state.handoffs = [handoff(status, true)];
     assert.equal(f.label(), "Check employer outcome");
-    assert.equal(applicationQueue(f.state, now)[0].reviewable, false);
+    const [step] = applicationQueue(f.state, now);
+    assert.equal(step.reviewable, false);
+    assert.equal(step.handoff?.status, status === "requires_user" || status === "stale" ? status : undefined);
   }
   const f = fixture(); f.state.handoffs = [handoff("approved")];
   assert.equal(f.label(), "Handoff approved");
   f.state.handoffs[0].expires_at = new Date(now - 1).toISOString();
   assert.equal(f.label(), "Review materials");
+});
+test("opened handoff provides a receipt shortcut even when an outcome is already saved", () => {
+  const f = fixture();
+  f.state.handoffs = [handoff("stale", true)];
+  f.state.outcomes = [{ job_id: f.job.id, status: "interviewing" }];
+  assert.equal(f.label(), "Check employer outcome");
+  assert.match(applicationsView(f.state), /Go to receipt for opened handoff/);
+  f.state.handoffs = [handoff("requires_user", true)];
+  assert.match(applicationsView(f.state), /Continue handoff or record receipt/);
+  f.state.handoffs = [handoff("stale")];
+  assert.doesNotMatch(applicationsView(f.state), /receipt for opened handoff/);
 });
 test("candidate submission history and outcomes always take precedence over readiness", () => {
   const f = fixture(); f.state.reviews = [{ job_id: "job", action: "submitted" }];

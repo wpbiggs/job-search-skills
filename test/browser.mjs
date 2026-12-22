@@ -174,6 +174,7 @@ try {
   assert.equal(tokenHandoff.status, 401);
   const handoffCsrf = await other.context.request.post(`${origin}/job-search/api/handoffs/approve`, { headers: { Origin: "https://untrusted.example" }, data: handoffInput });
   assert.equal(handoffCsrf.status(), 403);
+  await other.page.setViewportSize({ width: 390, height: 850 });
   await other.page.getByRole("button", { name: "Applications", exact: true }).click();
   await other.page.getByRole("heading", { name: "Applications — your next action", exact: true }).waitFor();
   await other.page.getByText("Review materials", { exact: true }).waitFor();
@@ -207,24 +208,51 @@ try {
   const handoff = (await webApi(other.page, "handoffs")).body.handoffs[0];
   assert.equal((await webApi(alice.page, "handoffs/action", "POST", { id: handoff.id, action: "open" })).status, 404);
   assert.equal((await webApi(other.page, "handoffs/approve", "POST", handoffInput)).status, 409);
-  // Two real concurrent HTTP claims on workerd/D1: only one may consume approval.
-  const claims = await Promise.all([1, 2].map(() => webApi(other.page, "handoffs/action", "POST", { id: handoff.id, action: "open" })));
-  assert.deepEqual(claims.map(result => result.status).sort(), [200, 409]);
-  assert.equal((await webApi(other.page, "handoffs")).body.handoffs[0].status, "requires_user");
+  // Race the actual phone tap against a duplicate HTTP claim in workerd/D1.
+  await other.page.route("**/job-search/api/handoffs/action", async route => {
+    const claims = await Promise.all([route.fetch(), route.fetch()]);
+    assert.deepEqual(claims.map(result => result.status()).sort(), [200, 409]);
+    await route.fulfill({ response: claims.find(result => result.ok()) });
+  }, { times: 1 });
+  await other.page.getByRole("button", { name: "Open one-use manual handoff", exact: true }).click();
+  const employerLink = other.page.getByRole("link", { name: "Continue to employer — you submit manually ↗" });
+  await employerLink.waitFor();
+  const opened = (await webApi(other.page, "handoffs")).body.handoffs[0];
+  assert.equal(opened.status, "requires_user");
+  assert.ok(opened.attempt_id);
+  await other.page.reload();
+  await other.page.getByRole("button", { name: "Applications", exact: true }).click();
+  await other.page.getByRole("button", { name: "Continue handoff or record receipt", exact: true }).click();
+  await employerLink.waitFor();
+  assert.equal(await employerLink.getAttribute("href"), handoff.destination);
+  assert.equal(await employerLink.getAttribute("rel"), "noopener noreferrer");
+  assert.equal(await other.page.getByRole("button", { name: "Open one-use manual handoff", exact: true }).count(), 0);
+  assert.equal((await webApi(other.page, "handoffs")).body.handoffs[0].attempt_id, opened.attempt_id);
   // Candidate manually operates a synthetic ATS; all destination traffic intercepted locally.
   await other.context.route("https://example.com/jobs/handoff-fixture", route => route.fulfill({ contentType: "text/html", body: '<!doctype html><html lang="en"><head><title>Owned synthetic ATS fixture</title></head><body><h1>Fictional application — no employer contact</h1><label>Application text <textarea id="application"></textarea></label><button id="submit">Submit fictional application</button><p id="receipt"></p><script>document.querySelector("#submit").onclick=()=>{document.querySelector("#receipt").textContent="FICTIONAL-RECEIPT-123";document.querySelector("#submit").disabled=true;};</script></body></html>' }));
-  const ats = await other.context.newPage();
-  await ats.goto(handoff.destination);
+  const openingEmployer = other.context.waitForEvent("page");
+  await employerLink.click();
+  const ats = await openingEmployer;
+  await ats.bringToFront();
   await ats.getByLabel("Application text").fill(handoffDraft.data.content);
   await ats.getByRole("button", { name: "Submit fictional application" }).click();
   const fictionalReceipt = await ats.locator("#receipt").innerText();
   assert.equal(fictionalReceipt, "FICTIONAL-RECEIPT-123");
+  await other.page.bringToFront();
   await ats.close();
-  await other.page.getByRole("button", { name: "Refresh records", exact: true }).click();
-  for (const width of [1440, 390]) {
-    await other.page.setViewportSize({ width, height: 1000 });
-    assert.equal(await other.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "Handoffs must fit mobile screens");
-  }
+  await other.page.locator(`#draft-${handoffDraft.id}`).fill("A different version saved after the fictional employer submission.");
+  await other.page.locator(`[data-save-draft="${handoffDraft.id}"]`).click();
+  await other.page.getByText("Saved materials changed", { exact: true }).waitFor();
+  const stale = (await webApi(other.page, "handoffs")).body.handoffs[0];
+  assert.equal(stale.status, "stale");
+  assert.equal(stale.draft_revision, opened.draft_revision);
+  assert.equal(stale.attempt_id, opened.attempt_id);
+  await other.page.reload();
+  await other.page.getByRole("button", { name: "Applications", exact: true }).click();
+  await other.page.getByRole("button", { name: "Go to receipt for opened handoff", exact: true }).click();
+  await other.page.getByRole("button", { name: "Record my submission receipt", exact: true }).waitFor();
+  assert.equal(await employerLink.count(), 0, "An edited packet must not offer continuation");
+  assert.equal(await other.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "Handoff receipt must fit a 390px phone");
   await other.page.locator(`#receipt-${handoff.id}`).fill(fictionalReceipt);
   await other.page.locator(`#confirm-${handoff.id}`).check();
   await other.page.getByRole("button", { name: "Record my submission receipt", exact: true }).click();
@@ -239,7 +267,8 @@ try {
   assert.equal(handoffExport.handoffs[0].attempt_id, (await webApi(other.page, "handoffs")).body.handoffs[0].attempt_id);
   for (const record of [handoffJob, handoffProfile]) assert.equal((await webApi(other.page, `records/${record.id}`, "DELETE", { confirmation: "DELETE RECORD", expected_revision: 1 })).status, 200);
   assert.deepEqual((await webApi(other.page, "handoffs")).body.handoffs, []);
-  results.push("Exact saved handoff review, unsaved edit denial, token/CSRF/owner isolation, concurrent one-use D1 claims, synthetic ATS manual final click, mobile receipt confirmation, read-only MCP tracker/export and cascading cleanup");
+  await other.page.setViewportSize({ width: 1440, height: 1000 });
+  results.push("390px handoff review, token/CSRF/owner isolation, concurrent D1 claims, real link after reload, manual fixture in a second tab, receipt after draft edit and reload, MCP/export and cleanup");
   const executorState = await webApi(other.page, "executor");
   assert.equal(executorState.status, 200); assert.equal(executorState.body.live_submission_enabled, false);
   assert.deepEqual(executorState.body.intents, []);

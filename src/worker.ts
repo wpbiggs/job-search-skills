@@ -1,3 +1,4 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
 import { OAuthAuthorizationServer, OAuthResourceServer, OAuthError, AuthorizationError, insufficientScope } from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
@@ -12,6 +13,17 @@ import { executorFixture } from "./executor-fixture.ts";
 import { ApplicationPackageStore } from "./application-package-store.ts";
 
 type Env = Cloudflare.Env;
+
+// Accessible only through a named Cloudflare service binding.
+export class FamilyIdentity extends WorkerEntrypoint<Env> {
+  async subject(session: string): Promise<string | null> {
+    if (typeof session !== "string" || !/^[a-f0-9]{64}$/.test(session)) return null;
+    const request = new Request(this.env.PUBLIC_ORIGIN, {
+      headers: { Cookie: `__Host-jobsearch-session=${session}` },
+    });
+    return (await signedIn(request, this.env))?.id ?? null;
+  }
+}
 const propsSchema = z.object({ userId: z.string().uuid(), epoch: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 type Props = z.infer<typeof propsSchema>;
 

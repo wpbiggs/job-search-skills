@@ -86,22 +86,29 @@ export class SubmissionStore {
       // A transactional conditional UPDATE plus INSERT makes double clicks/retries single-use.
       const attemptId = crypto.randomUUID();
       const results = await db.batch([
-        db.prepare("UPDATE submission_intents SET status='requires_user',updated_at=? WHERE id=? AND user_id=? AND status='approved' AND expires_at>?").bind(now, id, userId, now),
+        db.prepare(`UPDATE submission_intents SET status='requires_user',updated_at=?
+          WHERE id=? AND user_id=? AND status='approved' AND expires_at>?
+          AND NOT EXISTS(SELECT 1 FROM reviews WHERE user_id=? AND job_id=? AND action='submitted')`)
+          .bind(now, id, userId, now, userId, handoff.job_id),
         db.prepare(`INSERT INTO submission_attempts(id,intent_id,opened_at)
           SELECT ?,id,? FROM submission_intents WHERE id=? AND user_id=? AND status='requires_user'
           AND NOT EXISTS(SELECT 1 FROM submission_attempts WHERE intent_id=?)`).bind(attemptId, now, id, userId, id),
       ]);
-      if (!z.object({ meta: z.object({ changes: z.number() }) }).parse(results[0]).meta.changes) throw new HttpError(409, "Handoff already opened, expired, or changed. Inspect status; do not repeat an uncertain submission.");
+      if (!z.object({ meta: z.object({ changes: z.number() }) }).parse(results[0]).meta.changes) throw new HttpError(409, "Handoff already opened, expired, changed, or submission already recorded. Inspect status; do not repeat an uncertain submission.");
     } else {
       receipt = z.string().trim().min(8).max(500).parse(receipt);
-      // User assertion, not independently verified delivery. Keep confirmation even after expiry;
-      // opening expiry is a permission deadline, not a deadline to report a real manual result.
+      // Reporting a past submission is independent of the current packet's eligibility to open.
+      // Require the original attempt, even if a record edit has invalidated the packet.
       const results = await db.batch([
-        db.prepare("UPDATE submission_intents SET status='submitted',updated_at=? WHERE id=? AND user_id=? AND status='requires_user'").bind(now, id, userId),
+        db.prepare(`UPDATE submission_intents SET status='submitted',updated_at=?
+          WHERE id=? AND user_id=? AND status IN ('requires_user','stale')
+          AND EXISTS(SELECT 1 FROM submission_attempts WHERE intent_id=? AND confirmed_at IS NULL)
+          AND NOT EXISTS(SELECT 1 FROM reviews WHERE user_id=? AND job_id=? AND action='submitted')`)
+          .bind(now, id, userId, id, userId, handoff.job_id),
         db.prepare(`UPDATE submission_attempts SET confirmed_at=?,receipt=? WHERE intent_id=? AND confirmed_at IS NULL
           AND EXISTS(SELECT 1 FROM submission_intents WHERE id=? AND user_id=? AND status='submitted')`).bind(now, receipt, id, id, userId),
       ]);
-      if (!z.object({ meta: z.object({ changes: z.number() }) }).parse(results[0]).meta.changes) throw new HttpError(409, "Open the current handoff before recording a submission. Changed records need fresh review.");
+      if (!z.object({ meta: z.object({ changes: z.number() }) }).parse(results[0]).meta.changes) throw new HttpError(409, "A receipt requires an opened, uncancelled handoff with no submission already recorded.");
     }
     await this.workspace.event(`handoff_${action}`, handoff.job_id);
     return { destination: handoff.destination, status: action === "open" ? "requires_user" : action === "cancel" ? "cancelled" : "submitted" };

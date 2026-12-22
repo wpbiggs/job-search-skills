@@ -37,7 +37,7 @@ test("one-use opening and candidate receipt; cannot confirm before opening or ap
   const f = await fixture();
   try {
     const id = await f.submissions.approve(await f.input());
-    await assert.rejects(f.submissions.act(id, "confirm", "Fictional receipt"), /Open the current/);
+    await assert.rejects(f.submissions.act(id, "confirm", "Fictional receipt"), /requires an opened/);
     const opened = await f.submissions.act(id, "open");
     assert.equal(opened.destination, f.job.data.source_url);
     await assert.rejects(f.submissions.act(id, "open"), /already opened/);
@@ -46,7 +46,7 @@ test("one-use opening and candidate receipt; cannot confirm before opening or ap
     await f.submissions.act(id, "confirm", "Fictional confirmation REF-123");
     assert.equal((await f.submissions.list())[0].status, "submitted");
     assert.equal((await f.submissions.list())[0].receipt, "Fictional confirmation REF-123");
-    await assert.rejects(f.submissions.act(id, "confirm", "Repeated receipt"), /Open the current/);
+    await assert.rejects(f.submissions.act(id, "confirm", "Repeated receipt"), /already recorded/);
     await assert.rejects(f.submissions.act(id, "cancel"), /closed/);
     await assert.rejects(f.submissions.approve(await f.input()), /already recorded/);
   } finally { f.db.close(); }
@@ -60,6 +60,7 @@ for (const kind of ["draft", "profile", "job"] as const) test(`${kind} edits ato
     await f.workspace.save({ kind, id: record.id, ...(kind === "draft" ? { job_id: f.job.id } : {}), expected_revision: 1, data: record.data });
     assert.equal((await f.submissions.list())[0].status, "stale");
     await assert.rejects(f.submissions.act(id, "open"), /changed/);
+    await assert.rejects(f.submissions.act(id, "confirm", "Fictional receipt"), /requires an opened/);
   } finally { f.db.close(); }
 });
 
@@ -84,9 +85,55 @@ test("uncertain opened handoff blocks retries even after draft changes", async (
     await f.submissions.act(id, "open");
     await f.workspace.save({ kind: "draft", id: f.draft.id, job_id: f.job.id, expected_revision: 1, data: f.draft.data });
     await assert.rejects(f.submissions.approve(await f.input()), /already recorded/);
-    await assert.rejects(f.submissions.act(id, "confirm", "Uncertain receipt"), /Changed records/);
     await f.submissions.act(id, "cancel");
+    await assert.rejects(f.submissions.act(id, "confirm", "Fictional receipt"), /uncancelled handoff/);
     assert.ok(await f.submissions.approve(await f.input()));
+  } finally { f.db.close(); }
+});
+
+test("an opened stale handoff records one receipt against the original packet", async () => {
+  const f = await fixture();
+  try {
+    const id = await f.submissions.approve(await f.input());
+    await f.submissions.act(id, "open");
+    const [opened] = await f.submissions.list();
+    await f.workspace.save({ kind: "job", id: f.job.id, expected_revision: 1, data: { ...f.job.data, location: "Updated fictional location" } });
+    await assert.rejects(f.submissions.act(id, "open"), /changed/);
+    const other = new SubmissionStore(new WorkspaceStore(f.db, f.otherId, "website"));
+    await assert.rejects(other.act(id, "confirm", "Fictional receipt"), /not found/);
+    const claims = await Promise.allSettled([1, 2].map(() => f.submissions.act(id, "confirm", "Fictional receipt")));
+    assert.equal(claims.filter(claim => claim.status === "fulfilled").length, 1);
+    const [confirmed] = await f.submissions.list();
+    assert.equal(confirmed.status, "submitted");
+    assert.equal(confirmed.receipt, "Fictional receipt");
+    assert.equal(confirmed.job_revision, opened.job_revision);
+    assert.equal(confirmed.destination, opened.destination);
+    assert.equal(confirmed.attempt_id, opened.attempt_id);
+  } finally { f.db.close(); }
+});
+
+test("legacy review and manual handoff cannot both record the same submission", async () => {
+  const f = await fixture();
+  try {
+    const review = { draft_id: f.draft.id, draft_revision: 1, destination: f.job.data.source_url, confirmation: "Fictional confirmation" };
+    await f.workspace.review(f.job.id, { ...review, action: "approved" });
+    const id = await f.submissions.approve(await f.input());
+    await f.submissions.act(id, "open");
+    await assert.rejects(f.workspace.review(f.job.id, { ...review, action: "submitted" }), /opened handoff needs its own receipt/);
+    await f.submissions.act(id, "confirm", "Fictional receipt");
+    await assert.rejects(f.workspace.review(f.job.id, { ...review, action: "submitted" }), /opened handoff needs its own receipt/);
+  } finally { f.db.close(); }
+});
+
+test("a legacy submission recorded before opening blocks an outstanding handoff", async () => {
+  const f = await fixture();
+  try {
+    const review = { draft_id: f.draft.id, draft_revision: 1, destination: f.job.data.source_url, confirmation: "Fictional confirmation" };
+    await f.workspace.review(f.job.id, { ...review, action: "approved" });
+    const id = await f.submissions.approve(await f.input());
+    await f.workspace.review(f.job.id, { ...review, action: "submitted" });
+    await assert.rejects(f.submissions.act(id, "open"), /submission already recorded/);
+    assert.equal((await f.submissions.list())[0].attempt_id, null);
   } finally { f.db.close(); }
 });
 
